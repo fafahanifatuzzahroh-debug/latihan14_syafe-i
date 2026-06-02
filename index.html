@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulator Neuroevolusi Interaktif - Drone Navigator</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            background-color: #121214;
+            color: #e1e1e6;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        h1 {
+            margin-bottom: 5px;
+            color: #4da6ff;
+            font-size: 24px;
+        }
+
+        p {
+            margin: 0 0 15px 0;
+            font-size: 14px;
+            color: #a8a8b3;
+        }
+
+        .main-container {
+            display: flex;
+            gap: 20px;
+            max-width: 1200px;
+            width: 100%;
+        }
+
+        .canvas-container {
+            position: relative;
+        }
+
+        canvas {
+            background-color: #1c1c1f;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+            display: block;
+        }
+
+        #simCanvas {
+            cursor: crosshair;
+        }
+
+        .sidebar {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+
+        .panel {
+            background-color: #202024;
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid #29292e;
+        }
+
+        .panel h3 {
+            margin-top: 0;
+            margin-bottom: 10px;
+            border-bottom: 1px solid #29292e;
+            padding-bottom: 5px;
+            color: #4da6ff;
+            font-size: 16px;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 10px;
+            font-size: 14px;
+        }
+
+        .stat-item span {
+            font-weight: bold;
+            color: #00e676;
+        }
+
+        .controls {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        button {
+            background-color: #29292e;
+            color: white;
+            border: 1px solid #4da6ff;
+            padding: 8px 12px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: 0.2s;
+        }
+
+        button:hover {
+            background-color: #4da6ff;
+            color: #121214;
+        }
+
+        button.danger {
+            border-color: #ff5555;
+        }
+        button.danger:hover {
+            background-color: #ff5555;
+            color: white;
+        }
+
+        .instruction {
+            font-size: 12px;
+            color: #8d8d99;
+            line-height: 1.4;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Simulator Neuroevolusi Pesawat (AI)</h1>
+    <p>Klik dan Geser (Drag) pada area simulasi hitam untuk menggambar rintangan dinamis!</p>
+
+    <div class="main-container">
+        <div class="canvas-container">
+            <canvas id="simCanvas" width="600" height="500"></canvas>
+        </div>
+
+        <div class="sidebar">
+            <div class="panel">
+                <h3>Statistik Evolusi</h3>
+                <div class="stats-grid">
+                    <div class="stat-item">Generasi: <span id="genText">1</span></div>
+                    <div class="stat-item">Pesawat Hidup: <span id="aliveText">0/0</span></div>
+                    <div class="stat-item">Skor Tertinggi: <span id="highScoreText">0</span></div>
+                    <div class="stat-item">Fitnes Tertinggi: <span id="highFitText">0</span></div>
+                </div>
+            </div>
+
+            <div class="panel">
+                <h3>Kontrol</h3>
+                <div class="controls">
+                    <button id="speedBtn">Kecepatan: Normal (1x)</button>
+                    <button id="clearObsBtn" class="danger">Hapus Semua Rintangan</button>
+                    <button id="resetSimBtn">Reset Total Simulasi</button>
+                </div>
+                <div class="instruction" style="margin-top: 10px;">
+                    * <b>Target</b> adalah lingkaran hijau berpendar.<br>
+                    * <b>Sinar Kuning</b> adalah sensor jarak radar pesawat.
+                </div>
+            </div>
+
+            <div class="panel">
+                <h3>Jaringan Saraf Agen Terbaik</h3>
+                <canvas id="nnCanvas" width="280" height="150"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <div class="main-container" style="margin-top: 20px;">
+        <div class="panel" style="width: 100%;">
+            <h3>Grafik Tren Kemajuan Evolusi (Skor Tertinggi per Generasi)</h3>
+            <canvas id="chartCanvas" width="920" height="120" style="background-color: #1c1c1f; width:100%;"></canvas>
+        </div>
+    </div>
+
+<script>
+// ==========================================
+// CONFIG & CONSTANTS
+// ==========================================
+const TOTAL_POPOLASI = 50;
+const TINGKAT_MUTASI = 0.1;
+const SENSOR_COUNT = 5;
+const SENSOR_RANGE = 120;
+
+const simCanvas = document.getElementById('simCanvas');
+const ctx = simCanvas.getContext('2d');
+const nnCanvas = document.getElementById('nnCanvas');
+const nnCtx = nnCanvas.getContext('2d');
+const chartCanvas = document.getElementById('chartCanvas');
+const chartCtx = chartCanvas.getContext('2d');
+
+let simSpeed = 1;
+let generasi = 1;
+let populasi = [];
+let target = { x: 500, y: 250, r: 15 };
+let rintangan = []; // Format: {x, y, r} lingkaran rintangan yang digambar
+let riwayatSkorMaks = []; // Untuk kebutuhan grafik biru
+
+// Inisialisasi rintangan bawaan (default) awal agar menarik
+rintangan.push({x: 300, y: 150, r: 40});
+rintangan.push({x: 300, y: 350, r: 40});
+
+// ==========================================
+// JARINGAN SARAF TIRUAN (NEURAL NETWORK)
+// ==========================================
+class NeuralNetwork {
+    constructor(inputNodes, hiddenNodes, outputNodes) {
+        this.inputNodes = inputNodes;
+        this.hiddenNodes = hiddenNodes;
+        this.outputNodes = outputNodes;
+
+        // Bobot matriks acak antara -1 dan 1
+        this.weights_ih = Array.from({length: this.hiddenNodes}, () => 
+            Array.from({length: this.inputNodes}, () => Math.random() * 2 - 1)
+        );
+        this.weights_ho = Array.from({length: this.outputNodes}, () => 
+            Array.from({length: this.hiddenNodes}, () => Math.random() * 2 - 1)
+        );
+        
+        this.bias_h = Array.from({length: this.hiddenNodes}, () => Math.random() * 2 - 1);
+        this.bias_o = Array.from({length: this.outputNodes}, () => Math.random() * 2 - 1);
+        
+        // Simpan state aktivasi terakhir untuk visualisasi
+        this.lastInputs = [];
+        this.lastHiddens = [];
+        this.lastOutputs = [];
+    }
+
+    // Fungsi aktivasi Tanh (output antara -1 dan 1)
+    static activate(x) {
+        return Math.tanh(x);
+    }
+
+    predict(inputArray) {
+        this.lastInputs = [...inputArray];
+
+        // Hitung layer tersembunyi (Hidden Layer)
+        let hidden = [];
+        for (let i = 0; i < this.hiddenNodes; i++) {
+            let sum = this.bias_h[i];
+            for (let j = 0; j < this.inputNodes; j++) {
+                sum += inputArray[j] * this.weights_ih[i][j];
+            }
+            hidden.push(NeuralNetwork.activate(sum));
+        }
+        this.lastHiddens = [...hidden];
+
+        // Hitung layer keluaran (Output Layer)
+        let output = [];
+        for (let i = 0; i < this.outputNodes; i++) {
+            let sum = this.bias_o[i];
+            for (let j = 0; j < this.hiddenNodes; j++) {
+                sum += hidden[j] * this.weights_ho[i][j];
+            }
+            output.push(NeuralNetwork.activate(sum));
+        }
+        this.lastOutputs = [...output];
+        return output;
+    }
+
+    // Salin jaringan saraf untuk perkawinan silang/cloning
+    clone() {
+        let cln = new NeuralNetwork(this.inputNodes, this.hiddenNodes, this.outputNodes);
+        cln.weights_ih = this.weights_ih.map(arr => [...arr]);
+        cln.weights_ho = this.weights_ho.map(arr => [...arr]);
+        cln.bias_h = [...this.bias_h];
+        cln.bias_o = [...this.bias_o];
+        return cln;
+    }
+
+    // Mutasi bobot secara acak
+    mutate(rate) {
+        const mutasiNilai = (val) => (Math.random() < rate) ? val + (Math.random() * 0.4 - 0.2) : val;
+        this.weights_ih = this.weights_ih.map(row => row.map(mutasiNilai));
+        this.weights_ho = this.weights_ho.map(row => row.map(mutasiNilai));
+        this.bias_h = this.bias_h.map(mutasiNilai);
+        this.bias_o = this.bias_o.map(mutasiNilai);
+    }
+}
+
+// ==========================================
+// ENTITAS PESAWAT (DRONE)
+// ==========================================
+class Drone {
+    constructor(brain) {
+        this.x = 80;
+        this.y = 250;
+        this.radius = 10;
+        this.angle = 0;
+        this.speed = 3;
+        this.alive = true;
+        
+        // Otak Agen: 5 Sensor Input, 4 Hidden Neuron, 2 Output (Beralih Kiri/Kanan)
+        this.brain = brain ? brain.clone() : new NeuralNetwork(SENSOR_COUNT, 4, 2);
+        
+        this.score = 0;
+        this.fitness = 0;
+        this.distanceToTarget = this.getDistanceTo(target.x, target.y);
+        this.ticks = 0;
+    }
+
+    getDistanceTo(tx, ty) {
+        return Math.hypot(tx - this.x, ty - this.y);
+    }
+
+    update() {
+        if (!this.alive) return;
+        this.ticks++;
+
+        // 1. Ambil nilai input dari sensor radar penyaring jarak
+        let inputs = this.readSensors();
+
+        // 2. Prediksi aksi menggunakan jaringan saraf tiruan
+        let outputs = this.brain.predict(inputs);
+        
+        // Output 0 mengatur belok kiri/kanan, Output 1 mengatur akselerasi kecepatan
+        this.angle += outputs[0] * 0.1;
+        this.speed = 2 + (outputs[1] + 1) * 1.5; // Rentang kecepatan 2 s.d 5
+
+        // 3. Update Posisi Koordinat Pesawat
+        this.x += Math.cos(this.angle) * this.speed;
+        this.y += Math.sin(this.angle) * this.speed;
+
+        // 4. Hitung Skor & Validasi Kedekatan ke Target
+        let currentDist = this.getDistanceTo(target.x, target.y);
+        if (currentDist < this.distanceToTarget) {
+            this.score += 1; // Hadiah poin jika bergerak mendekati target
+            this.distanceToTarget = currentDist;
+        }
+
+        if (currentDist < target.r + this.radius) {
+            this.score += 1000; // Bonus besar jika menyentuh target lingkaran
+            this.resetToStart(); // Cari target lagi di siklus hidup saat ini
+        }
+
+        // 5. Cek Batasan Tabrakan (Dinding luar & Rintangan Buatan)
+        if (this.x < 0 || this.x > simCanvas.width || this.y < 0 || this.y > simCanvas.height) {
+            this.alive = false;
+        }
+        for (let obs of rintangan) {
+            if (this.getDistanceTo(obs.x, obs.y) < obs.r + this.radius) {
+                this.alive = false;
+            }
+        }
+
+        // Batasi umur maksimal agar evolusi tidak macet/stagnan jika berputar-putar
+        if (this.ticks > 600) {
+            this.alive = false;
+        }
+    }
+
+    resetToStart() {
+        this.x = 80;
+        this.y = 250;
+        this.angle = 0;
+        this.distanceToTarget = this.getDistanceTo(target.x, target.y);
+    }
+
+    readSensors() {
+        let inputs = [];
+        // Menggunakan 5 arah sensor kipas: [-60, -30, 0, 30, 60] derajat dari orientasi hidung pesawat
+        let angles = [-Math.PI/3, -Math.PI/6, 0, Math.PI/6, Math.PI/3];
+
+        for (let a of angles) {
+            let sensorAngle = this.angle + a;
+            let d = 0;
+            let hitObstacle = false;
+
+            // Melakukan Raycasting sederhana sepanjang garis jangkauan sensor
+            while (d < SENSOR_RANGE) {
+                d += 4;
+                let checkX = this.x + Math.cos(sensorAngle) * d;
+                let checkY = this.y + Math.sin(sensorAngle) * d;
+
+                // Cek Tabrakan Dinding Luar Canvas
+                if (checkX < 0 || checkX > simCanvas.width || checkY < 0 || checkY > simCanvas.height) {
+                    hitObstacle = true; break;
+                }
+                // Cek Tabrakan Dinding Rintangan
+                for (let obs of rintangan) {
+                    let dist = Math.hypot(obs.x - checkX, obs.y - checkY);
+                    if (dist < obs.r) { hitObstacle = true; break; }
+                }
+                if (hitObstacle) break;
+            }
+            // Normalisasi input saraf menjadi rentang nilai 0 sampai 1
+            inputs.push(1 - (Math.min(d, SENSOR_RANGE) / SENSOR_RANGE));
+        }
+        return inputs;
+    }
+
+    draw(ctx, isBest = false) {
+        if (!this.alive) return;
+
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle);
+
+        // Gambar Radar Kuning Transparan khusus untuk pesawat terbaik
+        if (isBest) {
+            let angles = [-Math.PI/3, -Math.PI/6, 0, Math.PI/6, Math.PI/3];
+            let inputs = this.readSensors();
+            ctx.strokeStyle = 'rgba(255, 235, 59, 0.25)';
+            ctx.lineWidth = 1;
+            for(let i=0; i<angles.length; i++) {
+                ctx.beginPath();
+                ctx.moveTo(0,0);
+                let dist = (1 - inputs[i]) * SENSOR_RANGE;
+                ctx.lineTo(Math.cos(angles[i])*dist, Math.sin(angles[i])*dist);
+                ctx.stroke();
+            }
+        }
+
+        // Tubuh Pesawat Segitiga Navigator
+        ctx.fillStyle = isBest ? '#00e676' : 'rgba(77, 166, 255, 0.6)';
+        ctx.beginPath();
+        ctx.moveTo(12, 0);
+        ctx.lineTo(-8, -7);
+        ctx.lineTo(-5, 0);
+        ctx.lineTo(-8, 7);
+        ctx.closePath();
+        ctx.fill();
+        
+        ctx.restore();
+    }
+}
+
+// ==========================================
+// OPERASI ALGORITMA GENETIKA (EVOLUSI)
+// ==========================================
+function inisialisasiPopulasi() {
+    generasi = 1;
+    riwayatSkorMaks = [0];
+    populasi = Array.from({length: TOTAL_POPOLASI}, () => new Drone());
+}
+
+function seleksiAlami() {
+    // 1. Hitung total nilai kesesuaian (Fitness)
+    let totalScore = 0;
+    let maxScoreThisGen = 0;
+    let agenTerbaik = populasi[0];
+
+    for (let drone of populasi) {
+        // Skema pembobotan fitness kuadratik agar mengekstrak sifat unggul lebih baik
+        drone.fitness = Math.pow(drone.score, 2);
+        totalScore += drone.fitness;
+        if (drone.score > maxScoreThisGen) {
+            maxScoreThisGen = drone.score;
+            agenTerbaik = drone;
+        }
+    }
+
+    riwayatSkorMaks.push(maxScoreThisGen);
+
+    // 2. Reproduksi untuk menghasilkan Generasi Baru
+    let generasiBaru = [];
+    
+    // Elitisme: Masukkan jawara bertahan langsung tanpa perubahan ke generasi baru
+    generasiBaru.push(new Drone(agenTerbaik.brain));
+
+    while (generasiBaru.length < TOTAL_POPOLASI) {
+        let induk = pilihOrangTua(totalScore);
+        let anakBrain = induk.brain.clone();
+        anakBrain.mutate(TINGKAT_MUTASI);
+        generasiBaru.push(new Drone(anakBrain));
+    }
+
+    populasi = generasiBaru;
+    generasi++;
+}
+
+function pilihOrangTua(totalFitness) {
+    // Seleksi Roda Roulette
+    let index = 0;
+    let r = Math.random() * totalFitness;
+    while (r > 0 && index < populasi.length) {
+        r -= populasi[index].fitness;
+        index++;
+    }
+    return populasi[index - 1] || populasi[0];
+}
+
+// ==========================================
+// VISUALISASI GRAFIK & DIAGRAM JARINGAN (UI)
+// ==========================================
+function dapatkanAgenTerbaik() {
+    return populasi.reduce((best, current) => {
+        if(!best.alive) return current;
+        if(!current.alive) return best;
+        return current.score > best.score ? current : best;
+    }, populasi[0]);
+}
+
+function gambarDiagramSaraf(nn) {
+    nnCtx.clearRect(0, 0, nnCanvas.width, nnCanvas.height);
+    if (!nn.lastInputs.length) return;
+
+    let nodeRadius = 8;
+    let layerX = [30, 140, 250];
+    let layerSizes = [nn.inputNodes, nn.hiddenNodes, nn.outputNodes];
+    
+    let nodesPositions = [[], [], []];
+
+    // Buat koordinat posisi tiap Node lingkaran saraf
+    for (let i = 0; i < layerSizes.length; i++) {
+        let size = layerSizes[i];
+        let spacing = (nnCanvas.height - 20) / size;
+        let startY = 10 + spacing / 2;
+        for (let j = 0; j < size; j++) {
+            nodesPositions[i].push({x: layerX[i], y: startY + j * spacing});
+        }
+    }
+
+    // Gambar Garis Bobot Sinapsis (ih & ho)
+    const gambarSinapsis = (posisiAsal, posisiTujuan, bobotMatriks) => {
+        for (let i = 0; i < posisiTujuan.length; i++) {
+            for (let j = 0; j < posisiAsal.length; j++) {
+                let w = bobotMatriks[i][j];
+                nnCtx.lineWidth = Math.abs(w) * 2;
+                nnCtx.strokeStyle = w > 0 ? `rgba(0, 230, 118, ${Math.abs(w)})` : `rgba(255, 85, 85, ${Math.abs(w)})`;
+                nnCtx.beginPath();
+                nnCtx.moveTo(posisiAsal[j].x, posisiAsal[j].y);
+                nnCtx.lineTo(posisiTujuan[i].x, posisiTujuan[i].y);
+                ctx.closePath();
+                nnCtx.stroke();
+            }
+        }
+    };
+
+    gambarSinapsis(nodesPositions[0], nodesPositions[1], nn.weights_ih);
+    gambarSinapsis(nodesPositions[1], nodesPositions[2], nn.weights_ho);
+
+    // Gambar lingkaran Node Saraf individu
+    let sebutanLabelInput = ['S1','S2','S3','S4','S5'];
+    let sebutanLabelOutput = ['Belok','Gas'];
+
+    for (let i = 0; i < nodesPositions.length; i++) {
+        for (let j = 0; j < nodesPositions[i].length; j++) {
+            let node = nodesPositions[i][j];
+            nnCtx.beginPath();
+            nnCtx.arc(node.x, node.y, nodeRadius, 0, Math.PI * 2);
+            
+            // Berikan intensitas pancaran warna berdasarkan nilai aktivasi saraf
+            let actVal = 0;
+            if(i === 0) actVal = nn.lastInputs[j];
+            if(i === 1) actVal = (nn.lastHiddens[j] + 1) / 2;
+            if(i === 2) actVal = (nn.lastOutputs[j] + 1) / 2;
+
+            nnCtx.fillStyle = `rgb(0, ${Math.floor(actVal * 200) + 55}, ${Math.floor(actVal * 255)})`;
+            nnCtx.fill();
+            nnCtx.strokeStyle = '#fff';
+            nnCtx.lineWidth = 1;
+            nnCtx.stroke();
+            
+            // Berikan teks mini di sisi luar node input dan output
+            nnCtx.fillStyle = '#a8a8b3';
+            nnCtx.font = '9px sans-serif';
+            if (i === 0) nnCtx.fillText(sebutanLabelInput[j], node.x - 18, node.y + 3);
+            if (i === 2) nnCtx.fillText(sebutanLabelOutput[j], node.x + 12, node.y + 3);
+        }
+    }
+}
+
+function gambarGrafikTrenBiru() {
+    chartCtx.clearRect(0, 0, chartCanvas.width, chartCanvas.height);
+    
+    if (riwayatSkorMaks.length < 2) return;
+
+    chartCtx.strokeStyle = '#007fff'; // Warna BIRUUUUU Utama garis tren
+    chartCtx.lineWidth = 2.5;
+    chartCtx.beginPath();
+
+    let maxVal = Math.max(...riwayatSkorMaks, 100);
+    let stepX = chartCanvas.width / (riwayatSkorMaks.length - 1);
+
+    for (let i = 0; i < riwayatSkorMaks.length; i++) {
+        let x = i * stepX;
+        // Konversi koordinat Y agar nilai tinggi mengarah ke atas canvas
+        let y = chartCanvas.height - (riwayatSkorMaks[i] / maxVal * (chartCanvas.height - 20)) - 10;
+        
+        if (i === 0) chartCtx.moveTo(x, y);
+        else chartCtx.lineTo(x, y);
+    }
+    chartCtx.stroke();
+
+    // Gambar Gradasi Isian Biru Transparan di bawah garis tren grafik
+    let grad = chartCtx.createLinearGradient(0, 0, 0, chartCanvas.height);
+    grad.addColorStop(0, 'rgba(0, 127, 255, 0.3)');
+    grad.addColorStop(1, 'rgba(0, 127, 255, 0.0)');
+    chartCtx.fillStyle = grad;
+    chartCtx.lineTo((riwayatSkorMaks.length-1)*stepX, chartCanvas.height);
+    chartCtx.lineTo(0, chartCanvas.height);
+    chartCtx.fill();
+}
+
+// ==========================================
+// LOOP SIMULASI UTAMA (CORE ENGINE)
+// ==========================================
+function loop() {
+    // Mengeksekusi kalkulasi fisika beberapa kali per frame demi mempercepat waktu simulasi (Speed hack)
+    for (let n = 0; n < simSpeed; n++) {
+        let targetSisaHidup = 0;
+        for (let drone of populasi) {
+            if (drone.alive) {
+                drone.update();
+                targetSisaHidup++;
+            }
+        }
+
+        // Jika seluruh populasi tewas menabrak dinding, lakukan perkawinan silang algoritma genetika
+        if (targetSisaHidup === 0) {
+            seleksiAlami();
+            gambarGrafikTrenBiru();
+        }
+    }
+
+    // --- PROSES GAMBAR RENDER SCREEN ---
+    ctx.clearRect(0, 0, simCanvas.width, simCanvas.height);
+
+    // Gambar Target Lingkaran Hijau bercahaya
+    ctx.fillStyle = '#00e676';
+    ctx.shadowBlur = 15;
+    ctx.shadowColor = '#00e676';
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, target.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0; // Matikan efek glow kembali
+
+    // Gambar Semua Lingkaran Rintangan Statis & Buatan User
+    ctx.fillStyle = '#3a3a42';
+    ctx.strokeStyle = '#4da6ff';
+    ctx.lineWidth = 2;
+    for (let obs of rintangan) {
+        ctx.beginPath();
+        ctx.arc(obs.x, obs.y, obs.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+    }
+
+    // Cari agen terbaik saat ini untuk ditampilkan radar kuning & struktur otaknya
+    let bestDrone = dapatkanAgenTerbaik();
+
+    // Gambar Seluruh Pesawat
+    for (let drone of populasi) {
+        drone.draw(ctx, drone === bestDrone);
+    }
+
+    gambarDiagramSaraf(bestDrone.brain);
+
+    // Perbarui Tampilan Informasi Teks Panel HTML
+    document.getElementById('genText').innerText = generasi;
+    document.getElementById('aliveText').innerText = `${populasi.filter(d => d.alive).length}/${TOTAL_POPOLASI}`;
+    document.getElementById('highScoreText').innerText = Math.max(...riwayatSkorMaks, bestDrone.score);
+    document.getElementById('highFitText').innerText = Math.floor(bestDrone.fitness);
+
+    requestAnimationFrame(loop);
+}
+
+// ==========================================
+// INTERAKSI MOUSE (MENGGAMBAR RINTANGAN)
+// ==========================================
+let isDrawing = false;
+simCanvas.addEventListener('mousedown', (e) => {
+    isDrawing = true;
+    tambahRintanganSesuaiMouse(e);
+});
+
+simCanvas.addEventListener('mousemove', (e) => {
+    if (isDrawing) tambahRintanganSesuaiMouse(e);
+});
+
+window.addEventListener('mouseup', () => isDrawing = false);
+
+function tambahRintanganSesuaiMouse(e) {
+    let rect = simCanvas.getBoundingClientRect();
+    let mouseX = e.clientX - rect.left;
+    let mouseY = e.clientY - rect.top;
+
+    // Proteksi area spawn pesawat awal dan area target agar tidak tertutup rintangan permanen
+    if (Math.hypot(mouseX - 80, mouseY - 250) < 40 || Math.hypot(mouseX - target.x, mouseY - target.y) < 40) {
+        return; 
+    }
+
+    // Cegah duplikasi rintangan menumpuk di koordinat yang terlalu rapat dekat mouse
+    let terlampauDekat = rintangan.some(obs => Math.hypot(obs.x - mouseX, obs.y - mouseY) < 15);
+    if (!terlampauDekat) {
+        rintangan.push({ x: mouseX, y: mouseY, r: 20 }); // Radius lingkaran rintangan baru = 20
+    }
+}
+
+// ==========================================
+// KONTROL TOMBOL INTERFACE
+// ==========================================
+document.getElementById('speedBtn').addEventListener('click', () => {
+    if (simSpeed === 1) { simSpeed = 3; document.getElementById('speedBtn').innerText = "Kecepatan: Cepat (3x)"; }
+    else if (simSpeed === 3) { simSpeed = 8; document.getElementById('speedBtn').innerText = "Kecepatan: Turbo (8x)"; }
+    else { simSpeed = 1; document.getElementById('speedBtn').innerText = "Kecepatan: Normal (1x)"; }
+});
+
+document.getElementById('clearObsBtn').addEventListener('click', () => {
+    rintangan = [];
+});
+
+document.getElementById('resetSimBtn').addEventListener('click', () => {
+    inisialisasiPopulasi();
+    gambarGrafikTrenBiru();
+});
+
+// Jalankan program utama pertama kali
+inisialisasiPopulasi();
+loop();
+</script>
+</body>
+</html>
